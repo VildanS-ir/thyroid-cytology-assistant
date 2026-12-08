@@ -66,6 +66,7 @@ outputs/
 htmlcov/
 .mypy_cache/
 .ruff_cache/
+/reports
 
 # Logs / temporary files
 *.log
@@ -77,8 +78,3 @@ tempCodeRunnerFile.py
 build/
 dist/
 *.egg-info/
-
-# MLflow local files
-mlflow.db
-mlruns/
-mlartifacts/
