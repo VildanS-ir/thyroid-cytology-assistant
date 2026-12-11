@@ -1,5 +1,6 @@
 import streamlit as st
 
+from src.common.artifact_source import get_artifact_source
 from src.interface import (
     render_classification_page,
     render_search_page,
@@ -31,7 +32,6 @@ def main():
     # Боковая панель навигации
     with st.sidebar:
         st.header("Навигация")
-
         page = st.radio(
             "Выберите раздел",
             [
@@ -42,6 +42,14 @@ def main():
 
     # Отображение выбранной страницы
     if page == "Классификация Bethesda":
+        try:
+            source = get_artifact_source()
+        except ValueError as error:
+            st.error(str(error))
+            return
+        st.sidebar.caption(
+            "Источник моделей — папка" if source == "folder" else "Источник моделей — MLflow"
+        )
         render_classification_page()
     else:
         render_search_page()

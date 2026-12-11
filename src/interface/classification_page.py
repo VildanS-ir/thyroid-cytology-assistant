@@ -4,6 +4,8 @@ from src.classification import (
     load_config,
     predict_bethesda,
 )
+from src.classification.model_loader import ClassificationLoadError
+from src.common.artifact_source import get_artifact_source
 
 
 def clear_classification():
@@ -77,15 +79,14 @@ def render_classification_page():
         "по текстовому цитологическому описанию."
     )
 
-    # Загружаем конфигурацию доступных моделей
+    source_name = "папку артефактов" if get_artifact_source() == "folder" else "локальный MLflow"
     try:
         config = load_config()
-
+    except ClassificationLoadError as error:
+        st.error(str(error))
+        return
     except Exception:
-        st.error(
-            "Не удалось загрузить конфигурацию моделей. "
-            "Проверьте доступность локального сервера MLflow."
-        )
+        st.error(f"Не удалось загрузить конфигурацию моделей. Проверьте {source_name}.")
         return
 
     # Получаем ранее сохранённый результат
@@ -183,11 +184,11 @@ def render_classification_page():
                 "classification_submitted_text"
             ] = description
 
+        except ClassificationLoadError as error:
+            st.error(str(error))
+            return
         except Exception:
-            st.error(
-                "Не удалось выполнить классификацию. "
-                "Проверьте доступность модели и MLflow."
-            )
+            st.error(f"Не удалось выполнить классификацию. Проверьте модель и {source_name}.")
             return
 
     # Получаем последний сохранённый результат
