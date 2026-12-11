@@ -53,6 +53,7 @@ mlflow.db
 # Trained models / generated artifacts
 models/
 outputs/
+artifacts/
 
 *.pkl
 *.pickle
