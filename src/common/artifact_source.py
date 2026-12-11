@@ -1,6 +1,7 @@
 """Настройки источника артефактов для запуска Streamlit."""
 
 import os
+from contextlib import contextmanager
 from pathlib import Path
 
 from .dataset_versioning import calculate_sha256
@@ -9,6 +10,18 @@ from .dataset_versioning import calculate_sha256
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEMO_ARTIFACT_ROOT = PROJECT_ROOT / "artifacts" / "demo" / "v1"
 SYNTHETIC_EXAMPLES_PATH = PROJECT_ROOT / "data" / "synthetic" / "thyroid_bethesda_examples.csv"
+
+
+@contextmanager
+def artifact_write_lock(path: Path):
+    """Сериализует публикацию файлов в одном локальном каталоге."""
+    lock = path.open("x", encoding="ascii")
+    try:
+        with lock:
+            lock.write(f"{os.getpid()}\n")
+        yield
+    finally:
+        path.unlink()
 
 
 def get_artifact_source() -> str:

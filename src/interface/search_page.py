@@ -2,7 +2,7 @@ import pandas as pd
 import streamlit as st
 
 from src.search import SearchLoadError, find_similar_cases
-from src.search.model_loader import get_search_source, require_search_corpus
+from src.search.model_loader import get_search_bundle_version, get_search_source
 
 
 SEARCH_METHODS = {
@@ -26,17 +26,18 @@ def render_search_page():
 
     try:
         source = get_search_source()
-        require_search_corpus(source)
+        version = get_search_bundle_version(source)
     except SearchLoadError as error:
+        clear_search()
         st.error(str(error))
         return
 
+    if "search_bundle_version" in st.session_state and st.session_state["search_bundle_version"] != version:
+        clear_search()
+    st.session_state["search_bundle_version"] = version
     source_label = "Синтетический корпус" if source == "demo" else "Подготовленный медицинский корпус"
     st.caption(source_label)
     submission = st.session_state.get("search_submission")
-    if submission is not None and submission.get("source") != source:
-        st.session_state.pop("search_submission", None)
-        submission = None
     if submission is not None:
         st.session_state.setdefault("search_text", submission["text"])
         st.session_state.setdefault("search_top_k", submission["top_k"])
@@ -81,6 +82,9 @@ def render_search_page():
         try:
             with st.spinner("Ищем похожие случаи…"):
                 results = find_similar_cases(description, top_k=top_k, method=method, source=source)
+            if get_search_bundle_version(source) != version:
+                st.warning("Поисковый комплект обновился. Отправьте запрос повторно.")
+                return
         except (ValueError, SearchLoadError) as error:
             st.error(str(error))
             return
@@ -89,7 +93,6 @@ def render_search_page():
             "text": description,
             "top_k": top_k,
             "method": method,
-            "source": source,
             "results": results,
         }
         st.session_state["search_submission"] = submission

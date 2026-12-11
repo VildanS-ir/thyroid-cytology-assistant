@@ -1,0 +1,89 @@
+name: thyroid-cytology-medical
+
+x-container: &container
+  platform: linux/amd64
+  user: "${THYROID_UID:-1000}:${THYROID_GID:-1000}"
+  read_only: true
+  tmpfs:
+    - /tmp:mode=1777
+
+services:
+  app:
+    <<: *container
+    build:
+      context: .
+      target: runtime
+    environment:
+      SEARCH_SOURCE: medical
+      SEARCH_ARTIFACT_ROOT: /app/artifacts/medical/v1/search
+      SEARCH_CORPUS_PATH: /app/data/medical/prepared_dataset.csv
+      SEARCH_ENCODER_ROOT: /app/artifacts/shared/encoder
+      ARTIFACT_SOURCE: folder
+      ARTIFACT_ROOT: /app/artifacts/medical/v1
+    ports:
+      - "127.0.0.1:${STREAMLIT_PORT:-8501}:8501"
+    volumes:
+      - type: bind
+        source: "${MEDICAL_ARTIFACT_DIR:-./artifacts/medical/v1}/search"
+        target: /app/artifacts/medical/v1/search
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${MEDICAL_ARTIFACT_DIR:-./artifacts/medical/v1}/classification"
+        target: /app/artifacts/medical/v1/classification
+        read_only: true
+        bind:
+          create_host_path: true
+      - type: bind
+        source: "${THYROID_ENCODER_DIR:-./artifacts/shared/encoder}"
+        target: /app/artifacts/shared/encoder
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${MEDICAL_CORPUS_FILE:?Set MEDICAL_CORPUS_FILE to an authorized prepared CSV}"
+        target: /app/data/medical/prepared_dataset.csv
+        read_only: true
+        bind:
+          create_host_path: false
+
+  prepare-search:
+    <<: *container
+    profiles:
+      - prepare
+    build:
+      context: .
+      target: preparation
+    network_mode: none
+    command: ["--mode", "medical", "--medical-corpus", "/app/data/medical/prepared_dataset.csv"]
+    environment:
+      HF_HUB_OFFLINE: "1"
+      TRANSFORMERS_OFFLINE: "1"
+      SEARCH_ARTIFACT_ROOT: /app/artifacts/medical/v1/search
+      SEARCH_ENCODER_ROOT: /app/artifacts/shared/encoder
+    volumes:
+      - type: bind
+        source: "${MEDICAL_ARTIFACT_DIR:-./artifacts/medical/v1}"
+        target: /app/artifacts/medical/v1
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${THYROID_ENCODER_DIR:-./artifacts/shared/encoder}"
+        target: /app/artifacts/shared/encoder
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${MEDICAL_CORPUS_FILE:?Set MEDICAL_CORPUS_FILE to an authorized prepared CSV}"
+        target: /app/data/medical/prepared_dataset.csv
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${THYROID_CLASSIFICATION_SOURCE:-./artifacts/demo/v1/classification}"
+        target: /app/artifacts/demo/v1/classification
+        read_only: true
+        bind:
+          create_host_path: true
+

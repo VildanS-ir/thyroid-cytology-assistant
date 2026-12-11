@@ -3,17 +3,21 @@
 import json
 import os
 import re
+from dataclasses import dataclass, field
 from functools import lru_cache
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
+from typing import BinaryIO
 
 from src.common.artifact_source import DEMO_ARTIFACT_ROOT, PROJECT_ROOT, verify_artifact_file
 
 
 CORPUS_PATH = PROJECT_ROOT / "data" / "processed" / "prepared_dataset.csv"
-MEDICAL_INDEX_ROOT = CORPUS_PATH.parent / "search_indexes"
 DEMO_SEARCH_ROOT = DEMO_ARTIFACT_ROOT / "search"
+MEDICAL_ARTIFACT_ROOT = PROJECT_ROOT / "artifacts" / "medical" / "v1"
+DEFAULT_ENCODER_ROOT = PROJECT_ROOT / "artifacts" / "shared" / "encoder"
+DEFAULT_PREPARED_ROOT = PROJECT_ROOT / "data" / "processed" / "search_corpora"
 SENTENCE_TRANSFORMER_NAME = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
 ENCODER_REVISION = "e8f8c211226b894fcb81acc59f3b34ba3efd5f42"
 MEDICAL_TEXT_PROCESSING = {
@@ -40,68 +44,36 @@ def get_search_source() -> str:
     return source
 
 
-def medical_path(path: Path) -> Path:
-    """Проверяет, что локальный медицинский путь не перенаправлен."""
-    try:
-        if path.resolve() == path:
-            return path
-    except (OSError, RuntimeError) as error:
-        raise SearchLoadError("Не удалось проверить локальный путь медицинского поиска.") from error
-    raise SearchLoadError("Пути медицинского поиска должны находиться в локальном каталоге проекта.")
+def search_path_setting(name: str, default: Path | None = None) -> Path | None:
+    value = os.environ.get(name, "").strip()
+    return Path(value).expanduser() if value else default
 
 
-def require_search_corpus(source: str | None = None) -> Path:
-    source = get_search_source() if source is None else source
-    if source == "demo":
-        path = DEMO_SEARCH_ROOT / FOLDER_CORPUS
-        hint = "Соберите демонстрационный комплект поиска."
-    elif source == "medical":
-        path = medical_path(CORPUS_PATH)
-        hint = "Подготовьте корпус и соберите медицинские индексы по инструкции в README."
-    else:
-        raise SearchLoadError("Укажите SEARCH_SOURCE=demo или SEARCH_SOURCE=medical.")
-    location = path.relative_to(PROJECT_ROOT).as_posix()
-    try:
-        exists = path.is_file()
-    except OSError as error:
-        raise SearchLoadError(f"Нет доступа к поисковому корпусу {location}.") from error
-    if not exists:
-        raise SearchLoadError(f"Отсутствует поисковый корпус {location}. {hint}")
-    return path
-
-
-def demo_search_checksums() -> dict:
-    try:
-        manifest = json.loads((DEMO_SEARCH_ROOT / "manifest.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError) as error:
-        raise SearchLoadError("Соберите демонстрационный комплект с файлом search/manifest.json.") from error
-    if (
-        not isinstance(manifest, dict)
-        or manifest.get("schema_version") != 1
-        or not isinstance(manifest.get("sha256"), dict)
-    ):
-        raise SearchLoadError("Некорректный манифест демонстрационного комплекта поиска.")
-    checksums = manifest["sha256"]
-    if any(
-        not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value)
-        for value in checksums.values()
-    ):
-        raise SearchLoadError("Некорректные контрольные суммы в манифесте поиска.")
-    return checksums
+def get_search_bundle_root(mode: str) -> Path:
+    default = DEMO_SEARCH_ROOT if mode == "demo" else MEDICAL_ARTIFACT_ROOT / "search"
+    return search_path_setting("SEARCH_ARTIFACT_ROOT", default)
 
 
 def read_search_corpus(path: Path):
     """Читает описание без изменения текста и вычисляет SHA-256 тех же байтов."""
+    try:
+        payload = path.read_bytes()
+    except OSError as error:
+        raise SearchLoadError(f"Не удалось прочитать поисковый корпус {path.name}.") from error
+    return parse_search_corpus(payload, filename=path.name)
+
+
+def parse_search_corpus(payload: bytes, *, filename: str):
+    """Проверяет корпус и возвращает строки в порядке индекса."""
     import pandas as pd
 
     try:
-        payload = path.read_bytes()
         cases = pd.read_csv(
             BytesIO(payload), sep=";", encoding="utf-8-sig",
             usecols=["case_id", *RESULT_FIELDS], dtype={"case_id": "string"},
         )
     except (OSError, ValueError) as error:
-        raise SearchLoadError(f"Не удалось прочитать поисковый корпус {path.name}.") from error
+        raise SearchLoadError(f"Не удалось прочитать поисковый корпус {filename}.") from error
 
     case_ids = cases["case_id"]
     if case_ids.isna().any() or case_ids.str.strip().eq("").any() or case_ids.duplicated().any():
@@ -128,7 +100,7 @@ def _check_corpus_metadata(index_metadata, corpus_metadata):
         raise SearchLoadError("Порядок случаев в корпусе отличается от порядка в поисковом индексе.")
 
 
-def read_tfidf_artifact(path: Path) -> dict:
+def read_tfidf_artifact(path: Path | BinaryIO) -> dict:
     import joblib
     from sklearn.feature_extraction.text import TfidfVectorizer
 
@@ -155,44 +127,6 @@ def check_tfidf_index(artifact, corpus_metadata, *, medical=False):
     ):
         raise SearchLoadError("Размер матрицы TF-IDF не совпадает с корпусом или словарём.")
     return vectorizer, matrix
-
-
-def medical_tfidf_path(corpus_sha256: str) -> Path:
-    return medical_path(MEDICAL_INDEX_ROOT / f"tfidf_{corpus_sha256}.joblib")
-
-
-def load_tfidf_index(source: str | None = None):
-    """Возвращает векторизатор, матрицу и случаи в порядке строк индекса."""
-    source = get_search_source() if source is None else source
-    cases, corpus_metadata = read_search_corpus(require_search_corpus(source))
-    try:
-        if source == "demo":
-            checksums = demo_search_checksums()
-            _check_demo_corpus(checksums, corpus_metadata)
-            path = verify_artifact_file(DEMO_SEARCH_ROOT, FOLDER_TFIDF, checksums)
-        else:
-            path = medical_tfidf_path(corpus_metadata["dataset_version_sha256"])
-            if not path.is_file():
-                raise SearchLoadError("Отсутствует файл TF-IDF для текущей версии корпуса.")
-        vectorizer, matrix = check_tfidf_index(
-            read_tfidf_artifact(path), corpus_metadata, medical=source == "medical",
-        )
-    except (OSError, ValueError, SearchLoadError) as error:
-        raise _index_load_error("TF-IDF", source, error) from error
-    return vectorizer, matrix, cases
-
-
-def _check_demo_corpus(checksums, corpus_metadata):
-    if checksums.get(FOLDER_CORPUS) != corpus_metadata["dataset_version_sha256"]:
-        raise SearchLoadError("SHA-256 демонстрационного корпуса отличается от манифеста.")
-
-
-def _index_load_error(method, source, error):
-    hint = (
-        "Запустите сборщик медицинских индексов по инструкции в README."
-        if source == "medical" else "Проверьте демонстрационный комплект поиска."
-    )
-    return SearchLoadError(f"Поиск {method} недоступен. {error} {hint}")
 
 
 def read_faiss_index(index_path, metadata_path, corpus_metadata, *, checksums=None):
@@ -252,6 +186,11 @@ def load_encoder(revision: str, *, encoder_path: Path | None = None, encoder_che
         checksums = dict(encoder_checksums)
         for name in checksums:
             verify_artifact_file(encoder_path.parent, name, checksums)
+    return open_local_encoder(revision, encoder_path=encoder_path)
+
+
+def open_local_encoder(revision: str, *, encoder_path: Path | None = None):
+    """Открывает локальные файлы энкодера без записи модели в кеш приложения."""
     try:
         from sentence_transformers import SentenceTransformer
 
@@ -261,106 +200,189 @@ def load_encoder(revision: str, *, encoder_path: Path | None = None, encoder_che
             device="cpu",
             local_files_only=True,
             trust_remote_code=False,
+            token=False,
         )
     except Exception as error:
-        location = "демонстрационного комплекта" if encoder_path is not None else "локального кеша"
+        location = "локального комплекта" if encoder_path is not None else "локального кеша"
         raise SearchLoadError(
             f"Не удалось загрузить энкодер ревизии {revision} из {location}. "
             "Проверьте наличие файлов энкодера и версии зависимостей."
         ) from error
 
 
-def _check_encoder(encoder, index, metadata):
-    if (
-        encoder.get_embedding_dimension() != index.d
-        or encoder.max_seq_length != metadata.get("max_seq_length")
-    ):
-        raise SearchLoadError("Настройки энкодера расходятся с метаданными индекса FAISS.")
+@dataclass(frozen=True)
+class SearchBundle:
+    source: str
+    path: Path
+    manifest_revision: tuple[int, ...]
+    corpus_path: Path
+    corpus_revision: tuple[int, ...]
+    manifest: dict = field(compare=False, hash=False)
 
 
-def medical_faiss_prefix(corpus_sha256: str) -> str:
-    return f"sentence_transformers_{corpus_sha256}_{ENCODER_REVISION}_"
+def _file_revision(path: Path) -> tuple[int, ...]:
+    stat = path.stat()
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
 
 
-def medical_faiss_candidates(corpus_sha256: str):
-    root = medical_path(MEDICAL_INDEX_ROOT)
-    prefix = medical_faiss_prefix(corpus_sha256)
-    for path in sorted(root.glob(f"{prefix}*")):
-        suffix = path.name.removeprefix(prefix)
-        if re.fullmatch(r"(?:cpu|cuda(?:_\d+)?)\.json", suffix):
-            yield path.with_suffix(".faiss"), path, suffix.removesuffix(".json")
-        elif re.fullmatch(r"local-[0-9a-f]{32}", suffix):
-            yield path / FOLDER_FAISS, path / FOLDER_FAISS_METADATA, None
+def _preparation_hint(source: str, method: str | None = None) -> str:
+    command = f"python -m src.search.prepare_artifacts --mode {source}"
+    if method:
+        command += f" --method {method}"
+    if source == "medical":
+        command += " --medical-corpus PATH"
+    return f"Подготовьте комплект командой: {command}"
 
 
-def _check_medical_faiss_metadata(metadata, legacy_device):
-    if metadata["model_revision"] != ENCODER_REVISION:
-        raise SearchLoadError("Ревизия индекса FAISS отличается от закреплённой ревизии энкодера.")
-    if legacy_device is None:
-        matches = metadata.get("text_processing") == MEDICAL_TEXT_PROCESSING
-    else:
-        # У этого экспорта ноутбука правила отбора заданы в коде.
-        matches = (
-            "text_processing" not in metadata
-            and metadata.get("device") == legacy_device.replace("_", ":")
-            and metadata.get("batch_size") == 32
-            and metadata.get("random_seed") == 42
-            and metadata.get("faiss_device") == "cpu"
+def get_runtime_bundle(
+    source: str | None = None, *, prepared_csv: Path | None = None,
+) -> SearchBundle:
+    """Выбирает опубликованную версию и фиксирует путь к её корпусу."""
+    from .artifact_bundle import MANIFEST_FILE, read_current_bundle
+
+    source = get_search_source() if source is None else source
+    if source not in {"demo", "medical"}:
+        raise SearchLoadError("Укажите SEARCH_SOURCE=demo или SEARCH_SOURCE=medical.")
+    try:
+        path, manifest = read_current_bundle(get_search_bundle_root(source), source)
+        corpus_path = _published_corpus_path(source, path, manifest, prepared_csv)
+        return SearchBundle(
+            source, path, _file_revision(path / MANIFEST_FILE),
+            corpus_path, _file_revision(corpus_path), manifest,
         )
-    if not matches:
-        raise SearchLoadError("Настройки обработки корпуса в FAISS не соответствуют поиску.")
+    except SearchLoadError as error:
+        raise SearchLoadError(f"{error} {_preparation_hint(source)}") from None
+    except (OSError, ValueError, RuntimeError) as error:
+        raise SearchLoadError(
+            f"Рабочий комплект поиска или его корпус отсутствует либо повреждён. {_preparation_hint(source)}"
+        ) from error
 
 
-def find_medical_faiss(candidates, corpus_metadata, encoder):
-    """Возвращает первый совместимый индекс из локальных сборок или экспорта ноутбука."""
-    last_error = None
-    for index_path, metadata_path, legacy_device in candidates:
-        try:
-            index, metadata = read_faiss_index(
-                medical_path(index_path), medical_path(metadata_path), corpus_metadata,
-            )
-            _check_medical_faiss_metadata(metadata, legacy_device)
-            _check_encoder(encoder, index, metadata)
-        except SearchLoadError as error:
-            last_error = error
-        else:
-            return index
-    if last_error is None:
-        raise SearchLoadError("Отсутствует пара FAISS и JSON для текущей версии корпуса.")
-    raise SearchLoadError(f"Не найдена совместимая пара FAISS и JSON. {last_error}") from last_error
+def _published_corpus_path(
+    source: str, bundle_path: Path, manifest: dict, prepared_csv: Path | None,
+) -> Path:
+    if source == "demo":
+        root = bundle_path
+        name = FOLDER_CORPUS
+    else:
+        external = prepared_csv or search_path_setting("SEARCH_CORPUS_PATH")
+        if external is not None:
+            path = external.resolve(strict=True)
+            if not path.is_file():
+                raise SearchLoadError("Указанный медицинский корпус должен быть CSV-файлом.")
+            return path
+        root = search_path_setting("SEARCH_PREPARED_ROOT", DEFAULT_PREPARED_ROOT)
+        name = manifest["corpus"].get("filename")
+        if not isinstance(name, str) or not re.fullmatch(r"prepared_[a-f0-9]{64}\.csv", name):
+            raise SearchLoadError("Укажите путь к готовому медицинскому CSV в SEARCH_CORPUS_PATH.")
+    path = (root / name).resolve(strict=True)
+    if not path.is_relative_to(root.resolve()) or not path.is_file():
+        raise SearchLoadError("Путь к корпусу в опубликованном комплекте некорректен.")
+    return path
+
+
+def require_search_corpus(source: str | None = None) -> Path:
+    return get_runtime_bundle(source).corpus_path
+
+
+def get_search_bundle_version(source: str | None = None) -> tuple:
+    """Возвращает идентификатор данных для инвалидации выдачи в сессии."""
+    from .artifact_bundle import METHOD_FILES
+
+    bundle = get_runtime_bundle(source)
+    index_revisions = []
+    for method, filenames in METHOD_FILES.items():
+        if method not in bundle.manifest["methods"]:
+            continue
+        for filename in filenames:
+            path = bundle.path / filename
+            try:
+                revision = _file_revision(path)
+            except OSError:
+                revision = None
+            index_revisions.append((filename, revision))
+    return (
+        bundle.source, bundle.path, bundle.manifest_revision,
+        bundle.corpus_path, bundle.corpus_revision, tuple(index_revisions),
+    )
+
+
+@lru_cache(maxsize=4)
+def _load_published_corpus(source: str, path: Path, revision: tuple[int, ...]):
+    from .corpus import read_published_corpus
+
+    return read_published_corpus(path, source)
+
+
+@lru_cache(maxsize=2)
+def _load_published_encoder(root: Path, revision: tuple):
+    from .encoder import read_encoder_package
+
+    return read_encoder_package(root)
+
+
+def _get_published_encoder():
+    from .encoder import ENCODER_FILES
+
+    root = search_path_setting("SEARCH_ENCODER_ROOT", DEFAULT_ENCODER_ROOT).resolve()
+    package = root / ENCODER_REVISION
+    model = package / "model"
+    paths = (package, package / "manifest.json", model, model / "1_Pooling")
+    paths += tuple(model / name for name in ENCODER_FILES)
+    try:
+        revision = tuple(_file_revision(path) for path in paths)
+    except OSError:
+        raise SearchLoadError(
+            "Локальный энкодер неполон. Подключите проверенный комплект или запустите "
+            "python -m src.search.prepare_artifacts --encoder-only --allow-download."
+        ) from None
+    return _load_published_encoder(root, revision)
+
+
+@lru_cache(maxsize=4)
+def _load_published_index(bundle: SearchBundle, method: str, files_revision: tuple, encoder_package):
+    from .artifact_bundle import validate_bundle_method, verify_bundle_corpus
+
+    cases, corpus = _load_published_corpus(bundle.source, bundle.corpus_path, bundle.corpus_revision)
+    verify_bundle_corpus(corpus, bundle.manifest["corpus"])
+    if bundle.source == "demo" and bundle.manifest["sha256"].get(FOLDER_CORPUS) != corpus.dataset_version_sha256:
+        raise SearchLoadError("SHA-256 синтетического корпуса отличается от манифеста.")
+
+    resource = validate_bundle_method(
+        bundle.path, bundle.manifest, method, corpus, encoder_package=encoder_package,
+    )
+    if method == "tfidf":
+        vectorizer, matrix = resource
+        return vectorizer, matrix, cases
+
+    from .encoder import load_package_encoder
+
+    return load_package_encoder(encoder_package), resource, cases
+
+
+def load_search_bundle_method(bundle: SearchBundle, method: str):
+    """Проверяет и загружает выбранный индекс без построения или сетевых запросов."""
+    from .artifact_bundle import METHOD_FILES
+
+    try:
+        if method not in METHOD_FILES or method not in bundle.manifest["methods"]:
+            raise SearchLoadError(f"В текущем комплекте отсутствует индекс {method}.")
+        revisions = tuple(_file_revision(bundle.path / name) for name in METHOD_FILES[method])
+        encoder_package = _get_published_encoder() if method == "sentence_transformers" else None
+        return _load_published_index(bundle, method, revisions, encoder_package)
+    except SearchLoadError as error:
+        raise SearchLoadError(f"{error} {_preparation_hint(bundle.source, method)}") from None
+    except (OSError, ValueError, RuntimeError, ImportError) as error:
+        raise SearchLoadError(
+            f"Не удалось загрузить компоненты поиска. {_preparation_hint(bundle.source, method)}"
+        ) from error
+
+
+def load_tfidf_index(source: str | None = None):
+    """Возвращает векторизатор, матрицу и случаи в порядке строк индекса."""
+    return load_search_bundle_method(get_runtime_bundle(source), "tfidf")
 
 
 def load_sentence_transformers_index(source: str | None = None):
     """Возвращает энкодер, индекс FAISS и случаи в порядке строк индекса."""
-    source = get_search_source() if source is None else source
-    cases, corpus_metadata = read_search_corpus(require_search_corpus(source))
-    try:
-        if source == "medical":
-            candidates = list(medical_faiss_candidates(corpus_metadata["dataset_version_sha256"]))
-            if not candidates:
-                raise SearchLoadError("Отсутствует пара FAISS и JSON для текущей версии корпуса.")
-            encoder = load_encoder(ENCODER_REVISION)
-            index = find_medical_faiss(candidates, corpus_metadata, encoder)
-        else:
-            checksums = demo_search_checksums()
-            _check_demo_corpus(checksums, corpus_metadata)
-            index, metadata = read_faiss_index(
-                DEMO_SEARCH_ROOT / FOLDER_FAISS, DEMO_SEARCH_ROOT / FOLDER_FAISS_METADATA,
-                corpus_metadata, checksums=checksums,
-            )
-            encoder_checksums = tuple(sorted(
-                (name, value) for name, value in checksums.items() if name.startswith("encoder/")
-            ))
-            encoder_files = dict(encoder_checksums)
-            if "encoder/modules.json" not in encoder_files or not any(
-                name.endswith(".safetensors") for name in encoder_files
-            ):
-                raise SearchLoadError("В манифесте отсутствуют конфигурация или веса энкодера.")
-            encoder = load_encoder(
-                metadata["model_revision"], encoder_path=DEMO_SEARCH_ROOT / "encoder",
-                encoder_checksums=encoder_checksums,
-            )
-            _check_encoder(encoder, index, metadata)
-    except (OSError, ValueError, SearchLoadError) as error:
-        raise _index_load_error("FAISS", source, error) from error
-    return encoder, index, cases
+    return load_search_bundle_method(get_runtime_bundle(source), "sentence_transformers")

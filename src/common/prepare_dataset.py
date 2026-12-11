@@ -1,6 +1,7 @@
 """Подготовка общего рабочего датасета из размеченного master-датасета."""
 
 from pathlib import Path
+from typing import BinaryIO
 import math
 
 import pandas as pd
@@ -74,8 +75,13 @@ def load_annotated_dataset() -> pd.DataFrame:
         print("annotated_dataset.csv не найден. Запускается annotate_dataset.py.")
         annotate_data()
 
+    return read_annotated_dataset(ANNOTATED_DATA_PATH)
+
+
+def read_annotated_dataset(source: Path | BinaryIO) -> pd.DataFrame:
+    """Читает явно переданный master-датасет."""
     dataset = pd.read_csv(
-        ANNOTATED_DATA_PATH,
+        source,
         encoding="utf-8-sig",
     )
 
@@ -302,15 +308,9 @@ def print_summary(
     print(f"short_descriptions_review version: {review_version_path}")
 
 
-def main() -> pd.DataFrame:
-    # Строим датасеты заново из актуального файла разметки.
-    dataset = load_annotated_dataset()
-    source_hash = calculate_sha256(ANNOTATED_DATA_PATH)
-
-    source_rows = len(dataset)
-
+def prepare_annotated_rows(dataset: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, dict]:
+    """Разделяет размеченные случаи на рабочий корпус и записи для проверки."""
     eligible_dataset, filter_statistics = filter_eligible_rows(dataset)
-    eligible_rows = len(eligible_dataset)
 
     deduplicated_dataset, duplicate_rows_removed = select_duplicate_representatives(
         eligible_dataset
@@ -320,8 +320,20 @@ def main() -> pd.DataFrame:
         deduplicated_dataset
     )
 
-    prepared_dataset = select_output_columns(prepared_dataset)
-    review_dataset = select_output_columns(review_dataset)
+    return select_output_columns(prepared_dataset), select_output_columns(review_dataset), {
+        "source_rows": len(dataset),
+        "filter_statistics": filter_statistics,
+        "eligible_rows": len(eligible_dataset),
+        "duplicate_rows_removed": duplicate_rows_removed,
+        "threshold": threshold,
+    }
+
+
+def main() -> pd.DataFrame:
+    # Строим датасеты заново из актуального файла разметки.
+    dataset = load_annotated_dataset()
+    source_hash = calculate_sha256(ANNOTATED_DATA_PATH)
+    prepared_dataset, review_dataset, statistics = prepare_annotated_rows(dataset)
 
     prepared_hash, prepared_version_path = save_output_dataset(
         PREPARED_DATA_PATH,
@@ -334,12 +346,8 @@ def main() -> pd.DataFrame:
     )
 
     print_summary(
-        source_rows=source_rows,
+        **statistics,
         source_hash=source_hash,
-        filter_statistics=filter_statistics,
-        eligible_rows=eligible_rows,
-        duplicate_rows_removed=duplicate_rows_removed,
-        threshold=threshold,
         prepared_rows=len(prepared_dataset),
         review_rows=len(review_dataset),
         prepared_hash=prepared_hash,

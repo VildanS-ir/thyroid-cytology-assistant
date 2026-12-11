@@ -50,20 +50,20 @@ def is_blank(value):
     return False
 
 
-def load_table_1():
+def load_table_1(source=None):
     # В первой таблице заголовок занимает Excel-строки 8 и 9.
     # Данные начинаются с Excel-строки 10.
     return pd.read_excel(
-        DATA_1_PATH,
+        DATA_1_PATH if source is None else source,
         header=[7, 8],
     )
 
 
-def load_table_2():
+def load_table_2(source=None):
     # Во второй таблице заголовок находится в Excel-строке 6.
     # Данные начинаются с Excel-строки 7.
     return pd.read_excel(
-        DATA_2_PATH,
+        DATA_2_PATH if source is None else source,
         header=5,
     )
 
@@ -101,7 +101,7 @@ def inspect_table(df, name):
     print(f"\nFully filled rows: {fully_filled_rows}")
 
 
-def create_dataset(df_1, df_2):
+def create_dataset(df_1, df_2, *, table_1_name=None, table_2_name=None):
     """
     Приводит две исходные таблицы к общей структуре
     и сохраняет происхождение каждой записи.
@@ -112,7 +112,7 @@ def create_dataset(df_1, df_2):
             f"T1_{i:06d}"
             for i in range(1, len(df_1) + 1)
         ],
-        "source_table": DATA_1_PATH.name,
+        "source_table": DATA_1_PATH.name if table_1_name is None else table_1_name,
         "source_row": range(10, 10 + len(df_1)),
         "description": df_1.iloc[:, 2].to_numpy(),
         "conclusion": df_1.iloc[:, 1].to_numpy(),
@@ -123,7 +123,7 @@ def create_dataset(df_1, df_2):
             f"T2_{i:06d}"
             for i in range(1, len(df_2) + 1)
         ],
-        "source_table": DATA_2_PATH.name,
+        "source_table": DATA_2_PATH.name if table_2_name is None else table_2_name,
         "source_row": range(7, 7 + len(df_2)),
         "description": df_2["Описание"].to_numpy(),
         "conclusion": df_2["Заключение"].to_numpy(),
@@ -555,26 +555,14 @@ def print_annotation_summary(dataset, file_hash, version_path):
     print(f"Version: {version_path}")
 
 
-def main():
-    # Загружаем исходные Excel.
-    df_1 = load_table_1()
-    df_2 = load_table_2()
-
-    # Анализ исходных таблиц согласно требованиям.
-    inspect_table(
-        df_1,
-        "Table 1: cytology_data_1.xlsx",
-    )
-
-    inspect_table(
-        df_2,
-        "Table 2: cytology_data_2.xlsx",
-    )
-
+def annotate_tables(df_1, df_2, *, table_1_name=None, table_2_name=None):
+    """Возвращает размеченный master-датасет без записи файлов."""
     # Создаём полный master-датасет.
     dataset = create_dataset(
         df_1,
         df_2,
+        table_1_name=table_1_name,
+        table_2_name=table_2_name,
     )
 
     # Извлекаем Bethesda только из conclusion.
@@ -592,7 +580,15 @@ def main():
     # Выставляем needs_review и причины.
     dataset = mark_needs_review(dataset)
 
-    dataset = set_column_order(dataset)
+    return set_column_order(dataset)
+
+
+def main():
+    df_1 = load_table_1()
+    df_2 = load_table_2()
+    inspect_table(df_1, "Table 1: cytology_data_1.xlsx")
+    inspect_table(df_2, "Table 2: cytology_data_2.xlsx")
+    dataset = annotate_tables(df_1, df_2)
 
     # Сохраняем текущую и неизменяемую версию датасета.
     file_hash, version_path = save_dataset(dataset)

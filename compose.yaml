@@ -1,0 +1,72 @@
+name: thyroid-cytology-demo
+
+x-container: &container
+  platform: linux/amd64
+  user: "${THYROID_UID:-1000}:${THYROID_GID:-1000}"
+  read_only: true
+  tmpfs:
+    - /tmp:mode=1777
+
+services:
+  app:
+    <<: *container
+    build:
+      context: .
+      target: runtime
+    environment:
+      SEARCH_SOURCE: demo
+      SEARCH_ARTIFACT_ROOT: /app/artifacts/demo/v1/search
+      SEARCH_ENCODER_ROOT: /app/artifacts/shared/encoder
+      ARTIFACT_SOURCE: folder
+      ARTIFACT_ROOT: /app/artifacts/demo/v1
+    ports:
+      - "127.0.0.1:${STREAMLIT_PORT:-8501}:8501"
+    volumes:
+      - type: bind
+        source: "${DEMO_SEARCH_DIR:-./artifacts/demo/v1/search/deployment}"
+        target: /app/artifacts/demo/v1/search
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./artifacts/demo/v1/classification
+        target: /app/artifacts/demo/v1/classification
+        read_only: true
+        bind:
+          create_host_path: true
+      - type: bind
+        source: "${THYROID_ENCODER_DIR:-./artifacts/shared/encoder}"
+        target: /app/artifacts/shared/encoder
+        read_only: true
+        bind:
+          create_host_path: false
+
+  prepare-search:
+    <<: *container
+    profiles:
+      - prepare
+    build:
+      context: .
+      target: preparation
+    command: ["--mode", "demo"]
+    environment:
+      SEARCH_ARTIFACT_ROOT: /app/artifacts/demo/v1/search
+      SEARCH_ENCODER_ROOT: /app/artifacts/shared/encoder
+    volumes:
+      - type: bind
+        source: ./data/synthetic/thyroid_bethesda_examples.csv
+        target: /app/data/synthetic/thyroid_bethesda_examples.csv
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${DEMO_SEARCH_DIR:-./artifacts/demo/v1/search/deployment}"
+        target: /app/artifacts/demo/v1/search
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${THYROID_ENCODER_DIR:-./artifacts/shared/encoder}"
+        target: /app/artifacts/shared/encoder
+        bind:
+          create_host_path: false
+
