@@ -8,6 +8,7 @@ joblib==1.6.0
 matplotlib==3.11.2
 
 mlflow==3.17.0
+skops==0.16.0
 
 rank-bm25==0.2.2
 sentence-transformers==6.1.0

@@ -52,7 +52,6 @@ mlflow.db
 
 # Trained models / generated artifacts
 models/
-artifacts/
 outputs/
 
 *.pkl
