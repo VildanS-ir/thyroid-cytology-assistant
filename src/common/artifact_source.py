@@ -13,7 +13,7 @@ SYNTHETIC_EXAMPLES_PATH = PROJECT_ROOT / "data" / "synthetic" / "thyroid_bethesd
 
 def get_artifact_source() -> str:
     """Возвращает выбранный при запуске источник артефактов."""
-    source = os.environ.get("ARTIFACT_SOURCE", "mlflow").strip().lower()
+    source = os.environ.get("ARTIFACT_SOURCE", "folder").strip().lower()
     if source not in {"folder", "mlflow"}:
         raise ValueError("Укажите ARTIFACT_SOURCE=folder или ARTIFACT_SOURCE=mlflow.")
     return source

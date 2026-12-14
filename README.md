@@ -1,111 +1,153 @@
-﻿# thyroid-cytology-assistant
-Исследовательский прототип для классификации Bethesda и семантического поиска похожих цитологических случаев
+# Thyroid Cytology Assistant
 
-## Запуск Streamlit
+Исследовательский прототип для анализа цитологических описаний щитовидной железы. В интерфейсе Streamlit доступны два модуля.
 
-Откройте PowerShell в корне проекта, где находится `app.py`. Задайте настройки и запустите приложение в том же терминале. Чтобы сменить режим, остановите Streamlit через `Ctrl+C`, задайте новые значения и запустите его снова. После запуска откройте **Local URL**, который выводит Streamlit.
+- **Классификация Bethesda** определяет категорию по тексту цитологического описания.
+- **Поиск похожих случаев** находит сходные описания методами TF-IDF и Sentence Transformers + FAISS.
 
-У поиска и классификации отдельные настройки. Любой источник поиска можно сочетать с любым источником классификации.
+## Быстрый запуск
 
-| Переменная | Значение | Что загружает Streamlit |
+1. Установите Docker с Compose и клонируйте репозиторий.
+
+   ~~~sh
+   git clone https://github.com/VildanS-ir/thyroid-cytology-assistant.git
+   cd thyroid-cytology-assistant
+   ~~~
+
+2. Разместите готовые совместимые файлы в корне проекта по путям из таблицы.
+
+   | Компонент | Demo | Medical |
+   | --- | --- | --- |
+   | Поисковый комплект | `artifacts/demo/v1/search/`, включая `corpus.csv` | `artifacts/medical/v1/search/` |
+   | Медицинский корпус | — | `data/processed/prepared_dataset.csv` |
+   | Энкодер Sentence Transformers | `artifacts/shared/encoder/` | `artifacts/shared/encoder/` |
+   | Экспорт классификации | `artifacts/demo/v1/classification/` | `artifacts/medical/v1/classification/` |
+
+3. Запустите Demo командой `docker compose up --build -d` или Medical командой `docker compose -f compose.medical.yaml up --build -d`. Откройте [http://localhost:8501](http://localhost:8501).
+
+Готового комплекта достаточно для запуска без обработки Excel, обучения моделей и построения индексов. Для страницы Bethesda нужен экспорт классификации. Поиск доступен независимо от него.
+
+## Структура проекта
+
+| Путь | Назначение |
+| --- | --- |
+| `app.py`, `src/interface/` | Точка входа Streamlit и страницы приложения |
+| `src/common/` | Аннотация, подготовка и версионирование данных |
+| `src/search/`, `src/classification/` | Построение и загрузка поисковых индексов, загрузка моделей и предсказание Bethesda |
+| `notebooks/search/`, `notebooks/classification/` | Исследовательские ноутбуки с экспериментами по поиску и классификации |
+| `data/synthetic/`, `data/raw/`, `data/processed/` | Синтетические примеры, исходные Excel-таблицы и результаты подготовки соответственно |
+| `artifacts/` | Локальные поисковые и классификационные комплекты и общий энкодер |
+| `Dockerfile`, `.dockerignore`, `compose*.yaml` | Сборка образа и конфигурации запуска |
+
+## Режимы Demo и Medical
+
+**Demo** ищет по синтетическому корпусу из `data/synthetic/thyroid_bethesda_examples.csv`. При подготовке комплекта этот корпус сохраняется как `artifacts/demo/v1/search/corpus.csv`. **Medical** ищет по `data/processed/prepared_dataset.csv`.
+
+TF-IDF и FAISS строятся отдельно для каждого корпуса. Энкодер Sentence Transformers, обученные модели Bethesda и пороги уверенности общие для обоих режимов.
+
+## Запуск приложения
+
+### Docker Compose
+
+Команды выполняются из корня репозитория. Оба режима используют один локальный порт. Перед сменой режима остановите текущий контейнер его командой `down`.
+
+| Действие | Demo | Medical |
 | --- | --- | --- |
-| `SEARCH_SOURCE` | `demo` (по умолчанию) | Синтетический корпус и индексы из `artifacts/demo/v1/search/` |
-| `SEARCH_SOURCE` | `medical` | `data/processed/prepared_dataset.csv` и индексы из `data/processed/search_indexes/` |
-| `ARTIFACT_SOURCE` | `folder` | Локальный экспорт моделей Bethesda |
-| `ARTIFACT_SOURCE` | `mlflow` (по умолчанию) | Модели Bethesda из MLflow на `http://127.0.0.1:5000` |
+| Первый запуск со сборкой | `docker compose up --build -d` | `docker compose -f compose.medical.yaml up --build -d` |
+| Повторный запуск без сборки | `docker compose up --no-build -d` | `docker compose -f compose.medical.yaml up --no-build -d` |
+| Просмотр логов | `docker compose logs --tail 100 app` | `docker compose -f compose.medical.yaml logs --tail 100 app` |
+| Остановка | `docker compose down` | `docker compose -f compose.medical.yaml down` |
 
-### Синтетический поиск и локальная классификация
+В Windows с Docker внутри WSL2 откройте PowerShell в корне репозитория и добавьте `wsl --` перед командой, например `wsl -- docker compose up --build -d`.
 
-```powershell
-$env:SEARCH_SOURCE = "demo"
-$env:ARTIFACT_SOURCE = "folder"
-$env:ARTIFACT_ROOT = Join-Path $PWD.Path "artifacts\demo\v1"
-.\.venv\Scripts\python.exe -m streamlit run app.py
-```
+В Docker подтверждена работа **поиска обоими методами в Demo и Medical**. Проверка классификации отдельно не подтверждена.
 
-В разделе **Поиск похожих случаев** появится подпись **Синтетический корпус**, а в разделе **Классификация Bethesda** в боковой панели будет указано **Источник моделей — папка**. Для запуска обоих разделов нужны готовые локальные комплекты.
+### Локальный запуск Streamlit
 
-### Медицинский поиск и локальная классификация
+В активированном окружении Python 3.12 установите зависимости из `requirements.txt`. В PowerShell укажите `demo` или `medical` и запустите приложение.
 
-После отдельно согласованной проверки технической изоляции [подготовьте корпус и индексы](#подготовка-медицинского-поиска), если они ещё не готовы. Затем запустите приложение.
+~~~powershell
+$env:SEARCH_SOURCE = 'demo'
+$env:ARTIFACT_SOURCE = 'folder'
+$env:ARTIFACT_ROOT = "artifacts/$env:SEARCH_SOURCE/v1"
+python -m streamlit run app.py --server.address=127.0.0.1 --browser.gatherUsageStats=false
+~~~
 
-```powershell
-$env:SEARCH_SOURCE = "medical"
-$env:ARTIFACT_SOURCE = "folder"
-$env:ARTIFACT_ROOT = Join-Path $PWD.Path "artifacts\demo\v1"
-.\.venv\Scripts\python.exe -m streamlit run app.py
-```
+Откройте [http://localhost:8501](http://localhost:8501). Для остановки нажмите `Ctrl+C`.
 
-В разделе **Поиск похожих случаев** появится подпись **Подготовленный медицинский корпус**. Сборку нужно повторить при изменении корпуса или отсутствии индекса для выбранного метода.
+## Подготовка данных
 
-### Классификация из MLflow
+Этот этап нужен для воспроизведения исследования или обновления медицинского корпуса. Поместите `cytology_data_1.xlsx` и `cytology_data_2.xlsx` в `data/raw/` и из корня проекта выполните:
 
-Перед запуском Streamlit запустите локальный сервер MLflow на `http://127.0.0.1:5000` с хранилищем, в котором есть итоговый запуск калибровки и сохранённые модели Bethesda. Для выбора другого итогового запуска задайте `CLASSIFICATION_SUMMARY_RUN_ID` в том же терминале. Без этой переменной используется ID из [загрузчика классификации](src/classification/model_loader.py#L14).
+~~~sh
+python -m src.common.prepare_data
+~~~
 
-```powershell
-$env:SEARCH_SOURCE = "demo"  # Для подготовленного медицинского поиска укажите "medical"
-$env:ARTIFACT_SOURCE = "mlflow"
-.\.venv\Scripts\python.exe -m streamlit run app.py
-```
+~~~text
+Исходные Excel → annotate_dataset.py → annotated_dataset.csv → prepare_dataset.py → prepared_dataset.csv
+~~~
 
-В боковой панели раздела **Классификация Bethesda** будет указано **Источник моделей — MLflow**. Форма появится после загрузки `confidence_thresholds.json` из завершённого итогового запуска. Поиск использует локальные индексы в обоих режимах классификации.
+`annotate_dataset.py` объединяет таблицы, извлекает категории Bethesda из заключений и помечает дубликаты, признаки утечки целевой метки и случаи для ручной проверки. `prepare_dataset.py` отбирает записи с описанием и одной допустимой категорией, исключает записи с пометками утечки или ручной проверки и оставляет первого представителя каждой группы дубликатов среди прошедших фильтрацию. Слишком короткие описания без распознанных маркеров выгружаются в `short_descriptions_review.csv`.
 
-### Локальный комплект классификации
+Результаты сохраняются в `data/processed/`, а копии CSV с хешем SHA-256 в имени — в `data/processed/versions/`. Повторный запуск обновляет текущие CSV и может перезаписать ручные правки в `annotated_dataset.csv`.
 
-По умолчанию классификатор читает экспорт MLflow из `artifacts/demo/v1/classification/`. В этой папке ожидаются следующие файлы.
+## Подготовка поисковых артефактов
 
-```text
+Если есть готовый совместимый комплект формата 2, скопируйте его вместе с соответствующим корпусом и папкой энкодера. При самостоятельной сборке скачайте закреплённую ревизию энкодера с Hugging Face и сохраните её локально. Этот шаг нужен только при отсутствии `artifacts/shared/encoder/`.
+
+~~~sh
+python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2', revision='e8f8c211226b894fcb81acc59f3b34ba3efd5f42', device='cpu', trust_remote_code=False).save_pretrained('artifacts/shared/encoder', safe_serialization=True)"
+~~~
+
+Запустите сборку для нужного режима. Для Medical заранее разместите `prepared_dataset.csv` по пути из таблицы быстрого запуска.
+
+~~~sh
+python -m src.search.prepare_artifacts --mode demo
+python -m src.search.prepare_artifacts --mode medical
+~~~
+
+| Файл в каталоге `search/` | Содержимое |
+| --- | --- |
+| `tfidf_index.joblib` | Векторизатор и TF-IDF-матрица описаний корпуса |
+| `sentence_transformers.faiss` | Индекс FAISS для поиска по эмбеддингам описаний |
+| `sentence_transformers.json` | Метаданные индекса, корпуса и энкодера |
+| `manifest.json` | Формат комплекта, режим и контрольные суммы |
+| `corpus.csv` | Подготовленный синтетический корпус, только для Demo |
+
+Приложение сверяет контрольные суммы файлов, версию корпуса, порядок случаев и соответствие FAISS локальному энкодеру. Сборщик повторно использует совместимый комплект. Если корпус изменился, переместите старую папку `search/` и постройте индексы заново.
+
+## Классификационные артефакты
+
+За классификацию отвечает Савелий. Его экспорт содержит обученные модели и пороги уверенности. Полный каталог `classification/` должен иметь следующую структуру:
+
+~~~text
 classification/
-  confidence_thresholds.json
-  export_manifest.json
-  <model_key>/
-    MLmodel
-    model.skops
-```
+├── confidence_thresholds.json
+├── export_manifest.json
+├── logreg/
+│   ├── MLmodel
+│   └── model.skops
+├── calibrated_logreg/
+│   ├── MLmodel
+│   └── model.skops
+└── calibrated_svm/
+    ├── MLmodel
+    └── model.skops
+~~~
 
-Если комплект распакован в другое место, измените `ARTIFACT_ROOT` в команде запуска. Укажите папку, внутри которой находится `classification/`. Загрузчик сверяет SHA‑256 файлов с манифестом. Используйте экспорт из доверенного источника. TF-IDF входит в сохранённую модель Bethesda, поэтому для предсказания достаточно введённого описания. Если нужна модель Bethesda, обученная на синтетических данных, подготовьте для неё отдельный экспорт.
+Поместите полный экспорт в `artifacts/demo/v1/classification/` и скопируйте эту папку целиком в `artifacts/medical/v1/classification/`, включая дополнительные файлы экспорта. Пример для PowerShell:
 
-### Подготовка синтетического поиска
+~~~powershell
+New-Item -ItemType Directory -Force artifacts/medical/v1 | Out-Null
+if (-not (Test-Path -LiteralPath 'artifacts/medical/v1/classification')) {
+    Copy-Item -LiteralPath 'artifacts/demo/v1/classification' -Destination 'artifacts/medical/v1/classification' -Recurse
+}
+~~~
 
-Streamlit использует готовый комплект из доверенного источника со следующей структурой.
+Если в Medical уже есть комплект, проверьте его версию перед заменой.
 
-```text
-artifacts/demo/v1/search/
-  manifest.json
-  corpus.csv
-  tfidf_index.joblib
-  sentence_transformers.faiss
-  sentence_transformers.json
-  encoder/
-```
+## Воспроизводимость и ограничения
 
-Если готового комплекта нет, существующий сборщик демо использует обученный векторизатор из доверенного эксперимента TF-IDF в локальном MLflow. Он применяет `transform()` к синтетическому корпусу и собирает FAISS с энкодером из локального кеша. Учитывайте ограничения на распространение словаря и IDF.
+Ноутбуки предназначены для исследования, а рабочее приложение загружает подготовленные корпуса, модели и индексы с диска. MLflow используется для экспериментов и чтения локального экспорта классификации. Для штатного запуска работающий сервер MLflow не требуется.
 
-```powershell
-.\.venv\Scripts\python.exe -m src.search.build_demo_artifacts --run-id "<run ID индекса TF-IDF>"
-```
-
-### Подготовка медицинского поиска
-
-Команды выполняйте после отдельно согласованной проверки технической изоляции. Если актуальный `data/processed/prepared_dataset.csv` уже есть, переходите сразу к сборке индексов. Если файл нужно создать или обновить, сначала запустите [подготовку корпуса](docs/dataset_preparation.md).
-
-```powershell
-.\.venv\Scripts\python.exe -m src.common.prepare_dataset
-```
-
-Соберите индексы для текущего файла корпуса.
-
-```powershell
-.\.venv\Scripts\python.exe -m src.search.build_medical_indexes
-```
-
-Сборщик читает `data/processed/prepared_dataset.csv` и записывает индексы в `data/processed/search_indexes/`. Для TF-IDF он берёт обученный векторизатор из `artifacts/demo/v1/search/tfidf_index.joblib` и вызывает `transform()`. При повторной сборке он проверяет версию корпуса и контрольную сумму исходного артефакта векторизатора.
-
-Для FAISS сборщик и Streamlit используют закреплённую ревизию `e8f8c211226b894fcb81acc59f3b34ba3efd5f42` энкодера из локального кеша. Сборщик переиспользует проверенную пару FAISS и JSON, в том числе совместимый экспорт из `test_sentence-transformers.ipynb`. При её отсутствии он сохраняет новую пару.
-
-### Если раздел не загружается
-
-- **На странице Bethesda видны только заголовок и описание, а источник моделей — MLflow.** Страница ждёт загрузки конфигурации. Проверьте, что сервер доступен на `127.0.0.1:5000` и в его хранилище есть нужный запуск. Если локальный экспорт уже есть, используйте `ARTIFACT_SOURCE=folder` и перезапустите Streamlit.
-- **Комплект классификации неполон.** Проверьте `ARTIFACT_ROOT` и наличие файлов экспорта в его подпапке `classification/`.
-- **Отсутствует TF-IDF или пара FAISS и JSON для текущей версии медицинского корпуса.** Запустите сборщик медицинских индексов. Streamlit подбирает файлы по SHA‑256 текущего CSV и сверяет порядок записей и размеры индекса. Для TF-IDF дождитесь строки `TF-IDF сохранён.` или `Использован существующий TF-IDF.`. Для FAISS ожидаются `FAISS сохранён.` или `Использован существующий FAISS.`. Если сборщик остановился, проверьте его сообщение в PowerShell.
-
+Медицинские данные и производные артефакты исключены из Git и Docker-образа. Compose подключает рабочие файлы только для чтения. Использование и передача этих материалов требуют соответствующего разрешения. Прототип предназначен для исследовательской работы. Диагностические решения остаются за специалистом.
