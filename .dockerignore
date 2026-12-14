@@ -2,7 +2,7 @@
 !Dockerfile
 !requirements.txt
 !app.py
-!src
-src/**
-!src/**/*.py
-**/__pycache__
+!src/
+!src/**
+**/__pycache__/
+**/*.pyc
