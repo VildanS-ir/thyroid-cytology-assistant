@@ -1,0 +1,24 @@
+services:
+  app:
+    image: thyroid-cytology-assistant:local
+    build: .
+    ports:
+      - "127.0.0.1:8501:8501"
+    environment:
+      SEARCH_SOURCE: demo
+      ARTIFACT_SOURCE: folder
+      ARTIFACT_ROOT: /app/artifacts/demo/v1
+    volumes:
+      - type: bind
+        source: ./artifacts/demo/v1/search
+        target: /app/artifacts/demo/v1/search
+        read_only: true
+        bind:
+          create_host_path: false
+      - ./artifacts/demo/v1/classification:/app/artifacts/demo/v1/classification:ro
+      - type: bind
+        source: ./artifacts/shared/encoder
+        target: /app/artifacts/shared/encoder
+        read_only: true
+        bind:
+          create_host_path: false
