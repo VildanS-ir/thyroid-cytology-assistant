@@ -6,6 +6,7 @@ from unittest.mock import Mock
 import pytest
 
 import src.classification.model_loader as loader
+from src.common.dataset_versioning import calculate_sha256
 
 
 @pytest.fixture(autouse=True)
@@ -24,6 +25,9 @@ def clear_cache():
 @pytest.fixture
 def fake_mlflow(monkeypatch, tmp_path):
     """Создаёт искусственное окружение MLflow."""
+
+    monkeypatch.setenv("ARTIFACT_SOURCE", "mlflow")
+    monkeypatch.delenv(loader.SUMMARY_RUN_ID_ENV, raising=False)
 
     # Подготавливаем тестовую конфигурацию
     config = {
@@ -140,6 +144,47 @@ def fake_mlflow(monkeypatch, tmp_path):
         search=search_mock,
         load=load_mock,
     )
+
+
+@pytest.fixture
+def local_bundle(fake_mlflow, monkeypatch, tmp_path):
+    monkeypatch.setenv("ARTIFACT_SOURCE", "folder")
+    monkeypatch.setenv("ARTIFACT_ROOT", str(tmp_path))
+    root = tmp_path / "classification"
+    model_dir = root / "logreg"
+    model_dir.mkdir(parents=True)
+    config_path = root / "confidence_thresholds.json"
+    config_path.write_text(json.dumps(fake_mlflow.config), encoding="utf-8")
+    (model_dir / "MLmodel").write_text("model metadata", encoding="utf-8")
+    (model_dir / "model.skops").write_bytes(b"model contents")
+    checksums = {
+        path.relative_to(root).as_posix(): calculate_sha256(path)
+        for path in (config_path, model_dir / "MLmodel", model_dir / "model.skops")
+    }
+    (root / "export_manifest.json").write_text(
+        json.dumps({"sha256": checksums}), encoding="utf-8"
+    )
+    return model_dir
+
+
+def test_load_local_model(fake_mlflow, local_bundle):
+    model, threshold = loader.load_model("logreg")
+
+    assert model is fake_mlflow.model
+    assert threshold == fake_mlflow.config["logreg"]["threshold"]
+    fake_mlflow.load.assert_called_once_with(local_bundle.as_uri())
+    fake_mlflow.get_run.assert_not_called()
+    fake_mlflow.download.assert_not_called()
+    fake_mlflow.search.assert_not_called()
+
+
+def test_reject_local_model_with_mismatched_checksum(fake_mlflow, local_bundle):
+    (local_bundle / "model.skops").write_bytes(b"different model contents")
+
+    with pytest.raises(loader.ClassificationLoadError, match="SHA-256.*model.skops"):
+        loader.load_model("logreg")
+
+    fake_mlflow.load.assert_not_called()
 
 
 def test_load_config(fake_mlflow):
