@@ -4,7 +4,7 @@
 
 Модуль `src/classification/` предназначен для определения предполагаемой категории Bethesda (I-VI) по текстовому цитологическому описанию в рамках исследовательского прототипа `thyroid-cytology-assistant`.
 
-Модуль использует ранее обученные модели, сохранённые в локальном MLflow. Повторное обучение, вычисление TF-IDF отдельно от модели и повторный подбор порогов уверенности при предсказании не выполняются.
+Модуль использует ранее обученные модели из локального MLflow или из готового экспорта на диске. Повторное обучение, вычисление TF-IDF отдельно от модели и повторный подбор порогов уверенности при предсказании не выполняются.
 
 Основная функция `predict_bethesda()` возвращает предполагаемую категорию, уверенность модели, распределение вероятностей по всем шести категориям и признак необходимости дополнительной проверки при недостаточной уверенности.
 
@@ -82,9 +82,62 @@ TF-IDF-преобразования являются частью сохранё
 
 Для `load_config()` используется `lru_cache(maxsize=1)`, для `load_model()` - `lru_cache(maxsize=3)`. Конфигурация и загруженные модели повторно используются в пределах одного процесса Python. При перезапуске процесса кеш очищается.
 
-При переходе на результаты новой калибровки необходимо изменить `SUMMARY_RUN_ID` в `model_loader.py` и перезапустить процесс, чтобы исключить использование устаревшей конфигурации и моделей. Идентификаторы отдельных запусков и пороги извлекаются из нового артефакта автоматически.
+Для загрузки новой калибровки из MLflow задайте `CLASSIFICATION_SUMMARY_RUN_ID` и перезапустите процесс. Идентификаторы отдельных запусков и пороги извлекаются из нового артефакта автоматически.
 
 Для работы необходим доступ к локальному серверу MLflow с сохранённым итоговым запуском и артефактами обученных моделей. Одного клонирования Git-репозитория недостаточно для выполнения реальных предсказаний: модели и локальное хранилище MLflow не публикуются в Git.
+
+### 4.3. Экспорт и запуск Streamlit
+
+Запусти локальный MLflow и из корня проекта с активным виртуальным окружением выполни:
+
+```bash
+python -m src.classification.export_artifacts
+```
+
+Экспортёр использует `confidence_thresholds.json` завершённого запуска, указанного через `--run-id`, переменную `CLASSIFICATION_SUMMARY_RUN_ID` или проектный `SUMMARY_RUN_ID`. Адрес берётся из `--tracking-uri`, `MLFLOW_TRACKING_URI` или локальной настройки проекта. Аргументы командной строки имеют наивысший приоритет.
+
+```bash
+python -m src.classification.export_artifacts --run-id ID_ИТОГОВОГО_ЗАПУСКА --tracking-uri http://127.0.0.1:5000
+```
+
+По умолчанию экспортёр создаёт одинаковые физические комплекты в `artifacts/demo/v1/classification/` и `artifacts/medical/v1/classification/`. Он скачивает три модели из `confidence_thresholds.json` целиком в исходном формате `skops`, проверяет пороги, `predict_proba()`, порядок классов I–VI и SHA-256 файлов.
+
+Если все выбранные комплекты уже содержат этот Run ID, экспортёр завершится без повторного скачивания моделей. Если выбранного комплекта не хватает, экспортёр скачает модели из MLflow один раз и установит их в подготовленные каталоги. Для замены отличающегося или повреждённого непустого комплекта требуется `--force`. Чтобы обновить только один режим, используй `--mode demo` или `--mode medical`. Останови Streamlit перед обновлением.
+
+Экспортёр подготавливает временные копии до замены каталогов. При обычной ошибке установки он откатывает уже выполненную замену. Если откат не удастся или процесс будет принудительно завершён, в родительской папке могут остаться каталоги `.classification-stage-*`; перед их очисткой проверь сохранённые в них резервные копии и рабочие комплекты. Не запускай несколько экспортов одновременно: блокировки между ними нет.
+
+```bash
+python -m src.classification.export_artifacts --run-id ID_ИТОГОВОГО_ЗАПУСКА --force
+python -m src.classification.export_artifacts --mode demo --run-id ID_ИТОГОВОГО_ЗАПУСКА --force
+```
+
+Для Docker на Mac заранее создай родительские каталоги. На Linux передай UID и GID пользователя, чтобы экспортированные файлы оставались доступными на хосте.
+
+```bash
+mkdir -p artifacts/demo/v1 artifacts/medical/v1 artifacts/shared
+export ARTIFACT_UID="$(id -u)" ARTIFACT_GID="$(id -g)"
+docker compose -f compose.artifacts.yaml run --rm export-classification
+docker compose -f compose.artifacts.yaml run --rm export-classification --run-id ID_ИТОГОВОГО_ЗАПУСКА --force
+```
+
+Служебный Compose использует отдельный проект, не запускает Streamlit и подключает файл `src/classification/export_artifacts.py` только для чтения. По умолчанию он берёт `welldone1306/thyroid-cytology-assistant:v1.0` и `http://host.docker.internal:5000`. Если сервер MLflow на хосте доступен только через loopback или сообщает контейнеру `file://` URI, используй локальную команду Python вместо Docker. Несовместимый образ можно заменить отдельным локальным образом через `APP_IMAGE`.
+
+Подготовь поисковые артефакты теми же командами, которые используются приложением. Подготовка энкодера нужна только при его отсутствии.
+
+```bash
+docker compose -f compose.artifacts.yaml run --rm prepare-encoder
+docker compose -f compose.artifacts.yaml run --rm prepare-search-demo
+docker compose -f compose.artifacts.yaml run --rm prepare-search-medical
+```
+
+После замены моделей пересоздай контейнер выбранного режима без пересборки образа.
+
+```bash
+docker compose up -d --no-build --force-recreate app
+docker compose -f compose.medical.yaml up -d --no-build --force-recreate app
+```
+
+Приложение загружает локальный комплект при `ARTIFACT_SOURCE=folder` и не требует запущенного MLflow. Для исследовательского режима `ARTIFACT_SOURCE=mlflow` Streamlit читает выбранный итоговый запуск непосредственно с сервера.
 
 ## 5. Публичный интерфейс
 
@@ -99,7 +152,7 @@ for key, model_config in config.items():
     print(key, model_config["model_name"], model_config["threshold"])
 ```
 
-Функция возвращает словарь с доступными моделями и параметрами из MLflow. Возвращаемую кешированную конфигурацию следует использовать только для чтения.
+Функция возвращает словарь с доступными моделями и параметрами выбранного источника. Возвращаемую кешированную конфигурацию следует использовать только для чтения.
 
 ### 5.2. Классификация описания
 
@@ -217,7 +270,7 @@ python -m pytest tests/classification/ -v
 При запущенном локальном MLflow с доступными артефактами моделей:
 
 ```bash
-RUN_MLFLOW_INTEGRATION=1 python -m pytest tests/classification/test_integration.py -v
+ARTIFACT_SOURCE=mlflow RUN_MLFLOW_INTEGRATION=1 python -m pytest tests/classification/test_integration.py -v
 ```
 
 Проверяются три реальные модели на двух искусственных текстах с ранее установленным поведением: принятие предсказания и отказ по порогу. Вероятности сравниваются с результатами прямого вызова `predict_proba()`.
@@ -225,7 +278,7 @@ RUN_MLFLOW_INTEGRATION=1 python -m pytest tests/classification/test_integration.
 ### 8.3. Полный набор тестов
 
 ```bash
-RUN_MLFLOW_INTEGRATION=1 python -m pytest tests/classification/ -v
+ARTIFACT_SOURCE=mlflow RUN_MLFLOW_INTEGRATION=1 python -m pytest tests/classification/ -v
 ```
 
 Проверка публичного интерфейса:

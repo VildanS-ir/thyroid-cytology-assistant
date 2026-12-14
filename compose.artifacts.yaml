@@ -1,0 +1,74 @@
+name: thyroid-cytology-artifacts
+
+x-artifact-worker: &artifact-worker
+  image: ${APP_IMAGE:-welldone1306/thyroid-cytology-assistant:v1.0}
+  working_dir: /app
+  user: "${ARTIFACT_UID:-1000}:${ARTIFACT_GID:-1000}"
+  environment: &worker-env {HOME: /tmp, HF_HUB_OFFLINE: "1"}
+
+services:
+  export-classification:
+    <<: *artifact-worker
+    entrypoint: [python, -m, src.classification.export_artifacts]
+    command: []
+    environment:
+      <<: *worker-env
+      MLFLOW_TRACKING_URI: ${MLFLOW_TRACKING_URI:-http://host.docker.internal:5000}
+      CLASSIFICATION_SUMMARY_RUN_ID: ${CLASSIFICATION_SUMMARY_RUN_ID:-}
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    volumes:
+      - {type: bind, source: ./src/classification/export_artifacts.py, target: /app/src/classification/export_artifacts.py, read_only: true, bind: {create_host_path: false}}
+      - &demo-output ./artifacts/demo/v1:/app/artifacts/demo/v1
+      - &medical-output ./artifacts/medical/v1:/app/artifacts/medical/v1
+
+  prepare-search-demo:
+    <<: *artifact-worker
+    entrypoint: [python, -m, src.search.prepare_artifacts]
+    command: [--mode, demo]
+    network_mode: none
+    volumes:
+      - *demo-output
+      - {type: bind, source: ./data/synthetic/thyroid_bethesda_examples.csv, target: /app/data/synthetic/thyroid_bethesda_examples.csv, read_only: true, bind: {create_host_path: false}}
+      - {type: bind, source: ./artifacts/shared/encoder, target: /app/artifacts/shared/encoder, read_only: true, bind: {create_host_path: false}}
+
+  prepare-search-medical:
+    <<: *artifact-worker
+    entrypoint: [python, -m, src.search.prepare_artifacts]
+    command: [--mode, medical]
+    network_mode: none
+    volumes:
+      - *medical-output
+      - {type: bind, source: ./data/processed/prepared_dataset.csv, target: /app/data/processed/prepared_dataset.csv, read_only: true, bind: {create_host_path: false}}
+      - {type: bind, source: ./artifacts/shared/encoder, target: /app/artifacts/shared/encoder, read_only: true, bind: {create_host_path: false}}
+
+  prepare-encoder:
+    <<: *artifact-worker
+    entrypoint: [python, -c]
+    environment:
+      <<: *worker-env
+      HF_HUB_OFFLINE: "0"
+      TRANSFORMERS_OFFLINE: "0"
+    command:
+      - |
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from src.search.model_loader import ENCODER_PATH, ENCODER_REVISION, SENTENCE_TRANSFORMER_NAME
+        target, required = ENCODER_PATH, ("modules.json", "model.safetensors")
+        if target.is_symlink():
+            raise SystemExit(f"Ожидается локальный каталог энкодера: {target}")
+        if target.exists():
+            if not target.is_dir() or not all((target / name).is_file() for name in required):
+                raise SystemExit(f"В {target} неполный энкодер. Переместите старый каталог перед загрузкой.")
+            print(f"Сохранён существующий энкодер {target}.")
+        else:
+            from sentence_transformers import SentenceTransformer
+            with TemporaryDirectory(prefix="encoder-", dir=target.parent) as temporary:
+                staged = Path(temporary) / "encoder"
+                model = SentenceTransformer(
+                    SENTENCE_TRANSFORMER_NAME, revision=ENCODER_REVISION,
+                    device="cpu", trust_remote_code=False,
+                )
+                model.save_pretrained(str(staged), safe_serialization=True)
+                staged.rename(target)
+            print(f"Энкодер сохранён в {target}.")
+    volumes: [{type: bind, source: ./artifacts/shared, target: /app/artifacts/shared, bind: {create_host_path: false}}]
