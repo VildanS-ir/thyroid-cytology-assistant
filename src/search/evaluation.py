@@ -5,8 +5,9 @@ import csv
 import sys
 from collections.abc import Sequence
 from itertools import zip_longest
-from math import log2
+from math import ceil, fsum, log2
 from pathlib import Path
+from random import Random
 from statistics import fmean
 from tempfile import TemporaryDirectory
 from typing import TextIO
@@ -24,6 +25,10 @@ QUERY_COUNT = 30
 POOL_DEPTH = 20
 CUTOFFS = (5, 10)
 METHODS = ("tfidf", "sentence_transformers")
+STATISTICS_SEED = 20261205
+BOOTSTRAP_SAMPLES = 10_000
+PERMUTATION_TRIALS = 100_000
+PERMUTATION_TOLERANCE = 1e-12
 REPORT_PATH = Path(__file__).resolve().parents[2] / "reports" / "search" / "evaluation.txt"
 
 Ranking = list[tuple[str, int]]
@@ -135,6 +140,104 @@ def load_labeled_rankings(
     }
 
 
+def bootstrap_intervals(
+    pairs: Sequence[tuple[float, float]],
+) -> tuple[tuple[float, float], ...]:
+    """Вернуть 95% интервалы для средних TF-IDF, ST и разности ST − TF-IDF."""
+    rng = Random(STATISTICS_SEED)
+    samples = ([], [], [])
+    for _ in range(BOOTSTRAP_SAMPLES):
+        baseline, semantic = map(fmean, zip(*rng.choices(pairs, k=len(pairs))))
+        for values, mean in zip(samples, (baseline, semantic, semantic - baseline)):
+            values.append(mean)
+
+    intervals = []
+    for values in samples:
+        values.sort()
+        lower, upper = (.025 * (len(values) - 1), .975 * (len(values) - 1))
+        intervals.append(tuple(
+            values[int(pos)] + (pos % 1) * (values[ceil(pos)] - values[int(pos)])
+            for pos in (lower, upper)
+        ))
+    return tuple(intervals)
+
+
+def permutation_p_values(differences: dict[str, list[float]]) -> dict[str, float]:
+    """Вычислить двусторонние p-значения при общей последовательности смен знаков."""
+    query_count = len(next(iter(differences.values())))
+    observed = {metric: abs(fsum(values)) for metric, values in differences.items()}
+    exceedances = dict.fromkeys(differences, 0)
+    rng = Random(STATISTICS_SEED)
+    for _ in range(PERMUTATION_TRIALS):
+        bits = rng.getrandbits(query_count)
+        signs = [-1 if bits & (1 << i) else 1 for i in range(query_count)]
+        for metric, values in differences.items():
+            null_sum = abs(fsum(sign * delta for sign, delta in zip(signs, values)))
+            if null_sum + PERMUTATION_TOLERANCE >= observed[metric]:
+                exceedances[metric] += 1
+    return {
+        metric: (count + 1) / (PERMUTATION_TRIALS + 1)
+        for metric, count in exceedances.items()
+    }
+
+
+def holm_adjust(p_values: dict[str, float]) -> dict[str, float]:
+    adjusted = {}
+    running_maximum = 0.0
+    for remaining, metric in enumerate(sorted(p_values, key=p_values.__getitem__)):
+        scaled = (len(p_values) - remaining) * p_values[metric]
+        running_maximum = min(1.0, max(running_maximum, scaled))
+        adjusted[metric] = running_maximum
+    return adjusted
+
+
+def print_statistical_comparison(
+    rankings: dict[str, tuple[Ranking, Ranking]],
+    per_query: dict[str, dict[str, dict[str, float | None]]],
+    stream: TextIO | None = None,
+) -> None:
+    # Исторический пул отсортирован по строковым query_id и case_id.
+    metrics = {"nDCG@5": [], "P@5 (rel ≥ 1)": [], "P@5 (rel = 2)": []}
+    for query_id in sorted(per_query):
+        scores = per_query[query_id]
+        metrics["nDCG@5"].append(tuple(scores[method]["ndcg@5"] for method in METHODS))
+        metrics["P@5 (rel ≥ 1)"].append(tuple(scores[method]["precision@5"] for method in METHODS))
+        metrics["P@5 (rel = 2)"].append(tuple(
+            sum(label == 2 for _, label in ranking[:5]) / 5
+            for ranking in rankings[query_id]
+        ))
+
+    print("\nСтатистическое сравнение по протоколу НИРС. Разность ST − TF-IDF.", file=stream)
+    if not per_query or any(None in pair for pairs in metrics.values() for pair in pairs):
+        print("NA. Для сравнения нужны определённые значения трёх метрик по всем запросам.", file=stream)
+        return
+
+    differences = {
+        metric: [semantic - baseline for baseline, semantic in pairs]
+        for metric, pairs in metrics.items()
+    }
+    p_values = permutation_p_values(differences)
+    adjusted = holm_adjust(p_values)
+    print(
+        f"Запросов {len(per_query)}, seed {STATISTICS_SEED}. Парный бутстрэп "
+        f"({BOOTSTRAP_SAMPLES} повторов), 95% перцентильный ДИ. "
+        f"Двусторонний перестановочный тест ({PERMUTATION_TRIALS} повторов), "
+        "поправка Холма по трём метрикам, α = 0.05.",
+        file=stream,
+    )
+    print("Метрика | TF-IDF [ДИ] | ST [ДИ] | ST − TF-IDF [ДИ] | p | p Холма", file=stream)
+    for metric, pairs in metrics.items():
+        means = (*map(fmean, zip(*pairs)), fmean(differences[metric]))
+        intervals = bootstrap_intervals(pairs)
+        cells = [f"{mean:.4f} [{lo:.4f}; {hi:.4f}]" for mean, (lo, hi) in zip(means, intervals)]
+        print(" | ".join([metric, *cells, f"{p_values[metric]:.5f}", f"{adjusted[metric]:.5f}"]), file=stream)
+    print(
+        "Интервалы и p-значения условны для данного пула и неслучайного набора запросов. "
+        "Тест предполагает обменность результатов методов внутри пар.",
+        file=stream,
+    )
+
+
 def print_metric_report(
     rankings: dict[str, tuple[Ranking, Ranking]], stream: TextIO | None = None
 ) -> None:
@@ -197,6 +300,8 @@ def print_metric_report(
             semantic_labels = " ".join(str(label) for _, label in semantic[:10])
             print(f"  Запрос {query_id}, разница {delta:+.4f}", file=stream)
             print(f"  Оценки по рангам 1–10: TF-IDF [{tfidf_labels}], ST [{semantic_labels}]", file=stream)
+
+    print_statistical_comparison(rankings, per_query, stream)
 
 
 def print_failure_examples(
