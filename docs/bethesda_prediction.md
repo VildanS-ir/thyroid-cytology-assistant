@@ -88,19 +88,54 @@ TF-IDF-преобразования являются частью сохранё
 
 ### 4.3. Экспорт и запуск Streamlit
 
-После калибровки запустите MLflow и из корня проекта соберите комплект в новой папке. Замените `ID_ИТОГОВОГО_ЗАПУСКА` на ID запуска с артефактом `confidence_thresholds.json`.
+Запусти локальный MLflow и из корня проекта с активным виртуальным окружением выполни:
 
 ```bash
-.venv/bin/python export_models.py --summary-run-id ID_ИТОГОВОГО_ЗАПУСКА --output-dir artifacts/releases/v2
+python -m src.classification.export_artifacts
 ```
 
-Скрипт копирует модели в формате `skops`, пороги и манифест с SHA-256 в `artifacts/releases/v2/classification/`. Для следующего экспорта укажите новую папку.
+Экспортёр использует `confidence_thresholds.json` завершённого запуска, указанного через `--run-id`, переменную `CLASSIFICATION_SUMMARY_RUN_ID` или проектный `SUMMARY_RUN_ID`. Адрес берётся из `--tracking-uri`, `MLFLOW_TRACKING_URI` или локальной настройки проекта. Аргументы командной строки имеют наивысший приоритет.
 
 ```bash
-ARTIFACT_ROOT=artifacts/releases/v2 ARTIFACT_SOURCE=folder .venv/bin/python -m streamlit run app.py
+python -m src.classification.export_artifacts --run-id ID_ИТОГОВОГО_ЗАПУСКА --tracking-uri http://127.0.0.1:5000
 ```
 
-Streamlit проверяет файлы по манифесту. Если `ARTIFACT_ROOT` не задан, приложение читает комплект из `artifacts/demo/v1/classification/`. Для подключения к серверу укажите `ARTIFACT_SOURCE=mlflow`; нужный итоговый запуск можно выбрать через `CLASSIFICATION_SUMMARY_RUN_ID`.
+По умолчанию экспортёр создаёт одинаковые физические комплекты в `artifacts/demo/v1/classification/` и `artifacts/medical/v1/classification/`. Он скачивает три модели из `confidence_thresholds.json` целиком в исходном формате `skops`, проверяет пороги, `predict_proba()`, порядок классов I–VI и SHA-256 файлов.
+
+Готовый комплект того же запуска повторно используется без скачивания моделей. Для замены непустого отличающегося или повреждённого комплекта требуется `--force`. Чтобы обновить только один режим, используй `--mode demo` или `--mode medical`. Останови Streamlit перед обновлением.
+
+```bash
+python -m src.classification.export_artifacts --run-id ID_ИТОГОВОГО_ЗАПУСКА --force
+python -m src.classification.export_artifacts --mode demo --run-id ID_ИТОГОВОГО_ЗАПУСКА --force
+```
+
+Для Docker на Mac заранее создай родительские каталоги. На Linux передай UID и GID пользователя, чтобы экспортированные файлы оставались доступными на хосте.
+
+```bash
+mkdir -p artifacts/demo/v1 artifacts/medical/v1 artifacts/shared
+export ARTIFACT_UID="$(id -u)" ARTIFACT_GID="$(id -g)"
+docker compose -f compose.artifacts.yaml run --rm export-classification
+docker compose -f compose.artifacts.yaml run --rm export-classification --run-id ID_ИТОГОВОГО_ЗАПУСКА --force
+```
+
+Служебный Compose использует отдельный проект, не запускает Streamlit и подключает новый файл `src/classification/export_artifacts.py` только для чтения. По умолчанию он берёт `welldone1306/thyroid-cytology-assistant:v1.0` и `http://host.docker.internal:5000`. Если сервер MLflow на хосте доступен только через loopback или сообщает контейнеру `file://` URI, используй локальную команду Python вместо Docker. Несовместимый образ можно заменить отдельным локальным образом через `APP_IMAGE`.
+
+Подготовь поисковые артефакты теми же командами, которые используются приложением. Подготовка энкодера нужна только при его отсутствии.
+
+```bash
+docker compose -f compose.artifacts.yaml run --rm prepare-encoder
+docker compose -f compose.artifacts.yaml run --rm prepare-search-demo
+docker compose -f compose.artifacts.yaml run --rm prepare-search-medical
+```
+
+После замены моделей пересоздай контейнер выбранного режима без пересборки образа.
+
+```bash
+docker compose up -d --no-build --force-recreate app
+docker compose -f compose.medical.yaml up -d --no-build --force-recreate app
+```
+
+Приложение загружает локальный комплект при `ARTIFACT_SOURCE=folder` и не требует запущенного MLflow. Для исследовательского режима `ARTIFACT_SOURCE=mlflow` Streamlit читает выбранный итоговый запуск непосредственно с сервера.
 
 ## 5. Публичный интерфейс
 

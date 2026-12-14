@@ -135,16 +135,69 @@ classification/
     └── model.skops
 ~~~
 
-Поместите полный экспорт в `artifacts/demo/v1/classification/` и скопируйте эту папку целиком в `artifacts/medical/v1/classification/`, включая дополнительные файлы экспорта. Пример для PowerShell:
+### Экспорт из MLflow на компьютере
 
-~~~powershell
-New-Item -ItemType Directory -Force artifacts/medical/v1 | Out-Null
-if (-not (Test-Path -LiteralPath 'artifacts/medical/v1/classification')) {
-    Copy-Item -LiteralPath 'artifacts/demo/v1/classification' -Destination 'artifacts/medical/v1/classification' -Recurse
-}
+Экспортёр берёт `confidence_thresholds.json` из завершённого итогового запуска калибровки, находит три соответствующие модели по `model_run_id`, скачивает исходные каталоги моделей целиком и проверяет их совместимость. Затем он готовит один манифест с SHA-256 и одинаковые физические копии комплекта для Demo и Medical. Он не переобучает и не пересериализует модели.
+
+Из корня проекта в активном окружении Python запустите MLflow и в другом терминале выполните:
+
+~~~sh
+python -m src.classification.export_artifacts
 ~~~
 
-Если в Medical уже есть комплект, проверьте его версию перед заменой.
+Новый итоговый запуск можно выбрать без изменения исходников:
+
+~~~sh
+python -m src.classification.export_artifacts --run-id <SUMMARY_RUN_ID>
+~~~
+
+Для обновления комплекта запустите команду с `--force`. Перед заменой остановите приложение.
+
+~~~sh
+python -m src.classification.export_artifacts --run-id <SUMMARY_RUN_ID> --force
+~~~
+
+Экспортёр сверяет готовые комплекты и переиспользует подходящую копию. Для замены отличающегося или повреждённого непустого комплекта требуется `--force`. Режим `--mode demo` или `--mode medical` обновляет только выбранный комплект. Полный каталог сохраняется в `artifacts/demo/v1/classification/` и `artifacts/medical/v1/classification/`.
+
+### Одноразовые операции через Docker
+
+Из корня проекта заранее создайте родительские каталоги. Для контейнеров на Linux передайте UID и GID текущего пользователя, чтобы новые файлы оставались доступными на хосте.
+
+~~~sh
+mkdir -p artifacts/demo/v1 artifacts/medical/v1 artifacts/shared
+export ARTIFACT_UID="$(id -u)" ARTIFACT_GID="$(id -g)"
+~~~
+
+Экспорт классификации запускается отдельно от основного приложения. По умолчанию используется образ `welldone1306/thyroid-cytology-assistant:v1.0`, а адрес MLflow внутри контейнера — `http://host.docker.internal:5000`.
+
+~~~sh
+docker compose -f compose.artifacts.yaml run --rm export-classification
+docker compose -f compose.artifacts.yaml run --rm export-classification --run-id <SUMMARY_RUN_ID> --force
+~~~
+
+Compose подключает только файл экспортёра и родительские каталоги классификации. Если старый образ несовместим с локальным модулем, соберите отдельный локальный тег и передайте его через `APP_IMAGE`.
+
+~~~sh
+docker build -t thyroid-cytology-assistant:artifacts-local .
+export APP_IMAGE=thyroid-cytology-assistant:artifacts-local
+~~~
+
+Если общего энкодера ещё нет, его можно подготовить один раз. После этого сборщики поиска используют существующие команды проекта и не требуют MLflow.
+
+~~~sh
+docker compose -f compose.artifacts.yaml run --rm prepare-encoder
+docker compose -f compose.artifacts.yaml run --rm prepare-search-demo
+docker compose -f compose.artifacts.yaml run --rm prepare-search-medical
+~~~
+
+Для подключения контейнера к MLflow на Mac Docker Desktop используйте `host.docker.internal:5000`. Если сервер доступен только на loopback хоста или его артефакты возвращают контейнеру недоступные `file://` URI, выполните экспорт через локальный Python из активного окружения. Служебные команды не запускают Streamlit и завершаются после операции.
+
+После успешной замены классификатора пересоздайте контейнер выбранного режима, не пересобирая образ:
+
+~~~sh
+docker compose up -d --no-build --force-recreate app
+docker compose -f compose.medical.yaml up -d --no-build --force-recreate app
+~~~
 
 ## Воспроизводимость и ограничения
 
